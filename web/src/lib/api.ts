@@ -121,7 +121,7 @@ export const api = {
 }
 
 export function shortId(id: string) {
-  return id.slice(0, 8)
+  return (id ?? "").slice(0, 8)
 }
 
 export function fmtTokens(n: number) {

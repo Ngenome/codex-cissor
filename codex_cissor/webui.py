@@ -152,6 +152,7 @@ def api_doc(ref: str, scope: str = "auto") -> dict:
                 if no > src_max or src_by_no.get(no) != cur_by_no.get(no):
                     changed.append(no)
         out["fork"] = {
+            "id": fork_info["fork_id"],
             "fork_id": fork_info["fork_id"],
             "name": entry.get("name", ""),
             "channel": entry.get("channel", ""),
