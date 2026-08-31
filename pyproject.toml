@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codex-cissor"
-version = "0.3.0"
+version = "0.4.0"
 description = "cissor — edit your Codex CLI session context: trim tool outputs, summarize or evict spans, then resume a lean session"
 readme = "README.md"
 license = { text = "MIT" }
@@ -34,4 +34,4 @@ cissor = "codex_cissor.cli:main"
 include = ["codex_cissor*"]
 
 [tool.setuptools.package-data]
-codex_cissor = ["skill/*.md"]
+codex_cissor = ["skill/*.md", "webui_dist/*", "webui_dist/assets/*"]

@@ -30,3 +30,7 @@ Thumbs.db
 
 # Session chronicles (contain personal info — local only)
 docs/chronicles/
+
+# Web UI build output (regenerate: cd web && npm install && npm run build)
+codex_cissor/webui_dist/
+web/node_modules/

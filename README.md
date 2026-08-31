@@ -24,6 +24,21 @@ Requires `OPENROUTER_API_KEY` in the environment for LLM-backed commands
 Inspection, forking, editing, validation, and transcript export work offline.
 Token estimates use tiktoken (`o200k_base` by default).
 
+## Web UI
+
+```
+cissor ui                          # serves http://127.0.0.1:8766 and opens the browser
+cissor ui --port 9000 --no-browser # headless / custom port
+```
+
+Browse sessions and forks, inspect per-item/per-turn token bars, and run the full
+edit surface visually: select items (checkboxes or range input), then drop,
+trim outputs/inputs, replace with a summary (LLM or hand-written), inject, evict
+with a pointer, uncompact — drafts only, canonical sessions stay read-only.
+Forks show lineage, per-op history, and changed-vs-source row highlighting;
+validate and publish are one click. React + Vite + shadcn/ui frontend in `web/`
+(`npm run dev` proxies to a running `cissor ui --no-browser` for development).
+
 ## Config
 
 ```

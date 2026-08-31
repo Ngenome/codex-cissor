@@ -847,6 +847,13 @@ def cmd_skill_print(args) -> int:
     return 0
 
 
+def cmd_ui(args) -> int:
+    from .webui import serve
+
+    serve(host="127.0.0.1", port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
 def cmd_config(args) -> int:
     if args.config_cmd == "show":
         print(json.dumps(load_config(), indent=2))
@@ -1076,6 +1083,11 @@ see also: cissor <command> --help; fork discipline and rules: cissor skill file 
     p.add_argument("--path", action="store_true", help="just print the log/manifest file paths (grep them with bash)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_log)
+
+    p = sub.add_parser("ui", help="launch the local web UI for visual context surgery")
+    p.add_argument("--port", type=int, default=8766)
+    p.add_argument("--no-browser", action="store_true")
+    p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("skill", help="install the bundled agent skill (SKILL.md) for Codex")
     sksub = p.add_subparsers(dest="skill_cmd", required=True)
