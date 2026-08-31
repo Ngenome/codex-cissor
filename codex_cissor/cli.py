@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -38,6 +39,21 @@ def _version() -> str:
         return metadata.version("codex-cissor")
     except Exception:
         return "0.0.0.dev0"
+
+
+def _bundled_skill_text() -> str:
+    from importlib import resources
+
+    res = resources.files("codex_cissor") / "skill" / "SKILL.md"
+    try:
+        return res.read_text(encoding="utf-8")
+    except FileNotFoundError as e:
+        raise SystemExit("bundled SKILL.md missing from this install; reinstall codex-cissor") from e
+
+
+def _skill_install_path() -> Path:
+    codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    return codex_home / "skills" / "cissor" / "SKILL.md"
 
 
 def add_session_arg(p: argparse.ArgumentParser) -> None:
@@ -806,6 +822,31 @@ def cmd_log(args) -> int:
     return 0
 
 
+def cmd_skill_install(args) -> int:
+    dest = _skill_install_path()
+    if dest.exists() and not args.force:
+        print(f"skill already installed: {dest}")
+        print("re-run with --force to overwrite")
+        return 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(_bundled_skill_text(), encoding="utf-8")
+    print(f"skill installed: {dest}")
+    print("agents will see it as 'cissor' on their next session")
+    return 0
+
+
+def cmd_skill_path(args) -> int:
+    print(f"install: {_skill_install_path()}")
+    print("bundled: package data (codex_cissor/skill/SKILL.md)")
+    print("install with: cissor skill install | print to stdout: cissor skill print")
+    return 0
+
+
+def cmd_skill_print(args) -> int:
+    print(_bundled_skill_text())
+    return 0
+
+
 def cmd_config(args) -> int:
     if args.config_cmd == "show":
         print(json.dumps(load_config(), indent=2))
@@ -918,7 +959,7 @@ see also: cissor <command> --help; fork discipline and rules: cissor skill file 
     p.add_argument("--prompt", default=None, help="custom prompt for the pointer summary")
     p.add_argument("--prompt-file", default=None)
     p.add_argument("--model", default=None)
-    p.add_argument("--force", action="store_true", help="evict even when the span looks over-broad (>60% of scope or >150k tokens)")
+    p.add_argument("--force", action="store_true", help="evict even when the span looks over-broad (>60%% of scope or >150k tokens)")
     p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("ask", help="ask a question about an oversized target (file or session) via another LLM; stateful")
@@ -1035,6 +1076,16 @@ see also: cissor <command> --help; fork discipline and rules: cissor skill file 
     p.add_argument("--path", action="store_true", help="just print the log/manifest file paths (grep them with bash)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_log)
+
+    p = sub.add_parser("skill", help="install the bundled agent skill (SKILL.md) for Codex")
+    sksub = p.add_subparsers(dest="skill_cmd", required=True)
+    skinst = sksub.add_parser("install", help="copy the bundled SKILL.md to ~/.codex/skills/cissor/")
+    skinst.add_argument("--force", action="store_true")
+    skinst.set_defaults(func=cmd_skill_install)
+    skpath = sksub.add_parser("path", help="show where the skill installs")
+    skpath.set_defaults(func=cmd_skill_path)
+    skprint = sksub.add_parser("print", help="print the SKILL.md to stdout")
+    skprint.set_defaults(func=cmd_skill_print)
 
     p = sub.add_parser("config", help="view/set cissor configuration")
     csub = p.add_subparsers(dest="config_cmd", required=True)

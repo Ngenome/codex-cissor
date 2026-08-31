@@ -428,3 +428,21 @@ def test_summarize_custom_prompt_override(basic_session, monkeypatch):
     items = doc.build_items()
     summ.summarize_items({}, "m", "short", items, style_prompt="MY CUSTOM PROMPT XYZ")
     assert "MY CUSTOM PROMPT XYZ" in seen["user"]
+
+
+def test_skill_install_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    from codex_cissor.cli import main
+
+    assert main(["skill", "install"]) == 0
+    dest = tmp_path / "skills" / "cissor" / "SKILL.md"
+    assert dest.exists()
+    text = dest.read_text(encoding="utf-8")
+    assert text.startswith("---") and "cissor" in text
+    assert main(["skill", "install"]) == 0
+    out = capsys.readouterr().out
+    assert "already installed" in out
+    assert main(["skill", "print"]) == 0
+    assert capsys.readouterr().out.startswith("---")
+    assert main(["skill", "path"]) == 0
+    assert "install:" in capsys.readouterr().out
