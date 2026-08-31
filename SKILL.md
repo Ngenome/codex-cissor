@@ -1,9 +1,9 @@
 ---
 name: cissor
-description: Codex session context management via the cissor CLI — inspect what is consuming a session's context window, fork-then-safely-edit sessions (never edit a live session), summarize or evict spans to free context, query pre-compaction history, export conversations to markdown archives, and ask questions about oversized files or session history via another LLM without loading them into your context. Use when the conversation is getting large and needs trimming/condensing/compacting, when the user asks what was discussed where in past sessions, when locating topics in session history, when archiving a conversation to markdown, when a file is too large to read fully and needs querying, or when forking/resuming codex sessions comes up.
+description: Edit a Codex session's context via the cissor CLI — trim what is consuming the context window, summarize or evict spans to free context, transplant or inject content, inspect token breakdowns, query pre-compaction history, export conversations to markdown archives, and ask questions about oversized files or session history via another LLM without loading them into your context. Use when the conversation is getting large and needs trimming/condensing/compacting, when the user asks what was discussed where in past sessions, when locating topics in session history, when archiving a conversation to markdown, when a file is too large to read fully and needs querying, or when forking/resuming codex sessions comes up.
 ---
 
-# cissor — Codex context manager (package: codex-cissor)
+# cissor — edit your Codex session context (package: codex-cissor)
 
 `cissor` (globally installed CLI) inspects, forks, summarizes, and safely edits Codex
 session rollouts in `~/.codex/sessions/`. Full reference: `cissor --help` or the

@@ -1,10 +1,14 @@
-# codex-cissor — Codex Context Manager
+# codex-cissor — edit your Codex session context
 
-CLI (`cissor`) that lets an agent (or you) inspect, measure, summarize, fork, and safely edit
-Codex CLI sessions — plus query oversized material without loading it, export
-archives, and evict context to files with recovery pointers. The core idea:
-**never edit a live session** — fork it, trim it, then resume the fork with
-`codex resume <id>`.
+`cissor` edits the context of Codex CLI sessions: trim bloated tool outputs,
+summarize stale turns in place, evict spans to files with recovery pointers,
+transplant or inject content — then resume the leaner session with
+`codex resume <id>`. It also inspects what is eating the window, exports
+markdown archives, and answers questions about oversized material without
+loading it into your context.
+
+Edits happen on fork drafts; publishing (gated on offline validation) is how a
+finished fork returns to the canonical sessions tree.
 
 Sessions live in `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`. cissor
 parses that format directly, including `compacted` records.
