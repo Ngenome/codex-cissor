@@ -271,3 +271,20 @@ def new_session_meta(source_meta: dict | None, new_id: str, timestamp: str) -> d
     payload["id"] = new_id
     payload["timestamp"] = timestamp
     return {"timestamp": timestamp, "type": "session_meta", "payload": payload}
+
+
+def stamped_record(doc: "Rollout", raw: dict) -> Record:
+    """Create a new Record matching the source file's record dialect.
+
+    Newer Codex builds write a monotonic ``ordinal`` on every rollout record
+    and refuse to resume sessions whose records lack it ("final paginated
+    rollout record is missing an ordinal"). When the file uses ordinals,
+    new records get max(existing)+1 — gaps from dropped/edited records are
+    fine, uniqueness is what matters.
+    """
+    ordinals = [
+        r.raw.get("ordinal") for r in doc.records if isinstance(r.raw.get("ordinal"), int)
+    ]
+    if ordinals:
+        raw["ordinal"] = max(ordinals) + 1
+    return Record(idx=0, raw=raw)

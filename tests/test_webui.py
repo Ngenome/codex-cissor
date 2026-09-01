@@ -49,7 +49,57 @@ def test_edit_refuses_canonical_session(basic_session):
         webui.route("POST", "/api/edit", {}, {"fork": "01234567", "op": "drop", "selection": {"items": "3"}})
 
 
+def test_heal_op_via_route(compacted_session):
+    fk = webui.route("POST", "/api/fork", {}, {"ref": "0aaaaaaa", "name": "heal-fork"})
+    rep = webui.route("POST", "/api/edit", {}, {"fork": fk["id"], "op": "heal", "params": {"count": 2}})
+    assert "op=heal" in rep["report"]
+    assert rep["tokens_after"] < rep.get("tokens_before", rep["tokens_after"] + 1)
+
+
 def test_content_endpoint(basic_session):
     c = webui.route("GET", "/api/content", {"ref": ["01234567"], "items": ["1-6"]}, {})
     texts = [i["text"] for i in c["items"]]
     assert any("login bug" in t for t in texts)
+
+
+# ---------------------------------------------------------------------------
+# FastAPI app layer (origin guard, chat endpoint)
+#
+
+
+@pytest.fixture
+def client(basic_session, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("CISSOR_API_KEY_ENV", raising=False)
+    # Keep the .env fallback in agent._check_api_key from finding the
+    # developer's real key when pytest runs from the repo root.
+    monkeypatch.chdir(tmp_path)
+    return TestClient(webui.make_app(), base_url="http://127.0.0.1")
+
+
+def test_origin_guard_rejects_foreign_post(client, basic_session):
+    r = client.post(
+        "/api/fork",
+        json={"ref": "01234567"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert r.status_code == 403
+    assert "origin" in r.json()["error"]
+
+
+def test_origin_guard_allows_same_origin_post(client, basic_session):
+    r = client.post("/api/fork", json={"ref": "01234567", "name": "t"}, headers={"Origin": "http://127.0.0.1:80"})
+    assert r.status_code == 200
+
+
+def test_host_guard_rejects_rebinding(client, basic_session):
+    r = client.get("/api/state", headers={"Host": "evil.example"})
+    assert r.status_code == 403
+
+
+def test_chat_requires_api_key(client, basic_session):
+    r = client.post("/api/chat", json={"messages": [{"id": "1", "role": "user", "parts": [{"type": "text", "text": "hi"}]}]})
+    assert r.status_code == 400
+    assert "no API key" in r.json()["error"]

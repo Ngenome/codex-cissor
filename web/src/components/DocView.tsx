@@ -62,6 +62,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { cn } from "@/lib/utils"
+import IndexView from "@/components/IndexView"
 
 const CHANGED = "row-changed"
 
@@ -129,6 +130,7 @@ export default function DocView({
   const [confirmOp, setConfirmOp] = useState<string | null>(null)
   const [validateOpen, setValidateOpen] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
+  const [view, setView] = useState<"table" | "index">("table")
 
   const fork = doc.fork
   const isDraft = fork != null && fork.status === "draft"
@@ -204,7 +206,9 @@ export default function DocView({
               ) : (
                 <ShieldCheck className="text-muted-foreground" data-icon="inline-start" />
               )}
-              <span className="truncate font-semibold">{fork ? fork.name : shortId(doc.session_id)}</span>
+              <span className="truncate font-semibold">
+                {doc.title || (fork ? fork.name : shortId(doc.session_id))}
+              </span>
               {fork && (
                 <Badge variant={fork.status === "published" ? "secondary" : "default"}>
                   {fork.status}
@@ -246,6 +250,16 @@ export default function DocView({
                 {s}
               </ToggleGroupItem>
             ))}
+          </ToggleGroup>
+          <Separator orientation="vertical" className="h-6" />
+          <ToggleGroup
+            value={[view]}
+            onValueChange={(v) => v[0] && setView(v[0] as "table" | "index")}
+            size="sm"
+            variant="outline"
+          >
+            <ToggleGroupItem value="table">table</ToggleGroupItem>
+            <ToggleGroupItem value="index">index</ToggleGroupItem>
           </ToggleGroup>
           <Separator orientation="vertical" className="h-6" />
           <Input
@@ -293,11 +307,22 @@ export default function DocView({
           )}
         </div>
 
-        {isDraft && <EditBar onRun={runEdit} busy={editMut.isPending} />}
+        {view === "table" && isDraft && <EditBar onRun={runEdit} busy={editMut.isPending} />}
       </header>
       <Separator />
 
-      <ScrollArea className="min-h-0 grow">
+      {view === "index" ? (
+        <IndexView
+          ref_={doc.ref}
+          editable={isDraft}
+          selection={selection}
+          onSelectionChange={onSelectionChange}
+          onReplace={() => runEdit("replace", { style: "index" })}
+          onDrop={() => setConfirmOp("drop")}
+          busy={editMut.isPending}
+        />
+      ) : (
+        <ScrollArea className="min-h-0 grow">
         <Table>
           <TableHeader className="sticky top-0 bg-background z-10">
             <TableRow>
@@ -328,6 +353,7 @@ export default function DocView({
           </TableBody>
         </Table>
       </ScrollArea>
+      )}
 
       <ResultDialog result={result} onClose={() => setResult(null)} />
       <ValidateDialog open={validateOpen} onOpenChange={setValidateOpen} doc={doc} />

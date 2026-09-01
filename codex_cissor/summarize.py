@@ -27,10 +27,10 @@ def _api_key(cfg: dict) -> str:
     return key
 
 
-def chat(cfg: dict, model: str, messages: list[dict], max_retries: int = 3) -> str:
-    base = cfg.get("api_base", "https://openrouter.ai/api/v1").rstrip("/")
+def chat(cfg: dict, model: str, messages: list[dict], max_retries: int = 3, *, api_base: str | None = None, api_key: str | None = None) -> str:
+    base = (api_base or cfg.get("api_base", "https://openrouter.ai/api/v1")).rstrip("/")
     headers = {
-        "Authorization": f"Bearer {_api_key(cfg)}",
+        "Authorization": f"Bearer {api_key if api_key is not None else _api_key(cfg)}",
         "Content-Type": "application/json",
         "HTTP-Referer": "https://github.com/Ngenome/codex-cissor",
         "X-Title": "codex-cissor",

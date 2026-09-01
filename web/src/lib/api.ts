@@ -5,6 +5,7 @@ export type SessionRow = {
   cwd: string
   size_bytes: number
   name: string
+  title: string
   preview: string
 }
 
@@ -56,6 +57,7 @@ export type Doc = {
   real_usage: Record<string, unknown> | null
   window?: { limit: number; pct: number } | null
   fork: ForkRow | null
+  title?: string
 }
 
 export type State = {
@@ -82,6 +84,35 @@ export type EditBody = {
 }
 
 export type Report = { report: string; tokens_after: number }
+
+export type IndexTurn = {
+  turn: number
+  title: string
+  summary: string
+  category: string
+  tags: string[]
+  items: number[]
+  tokens: number
+  categories: string[]
+}
+
+export type IndexData = {
+  schema: number
+  session_id: string
+  model: string
+  focus: string
+  generated_at: string
+  chunks: number
+  source: { path: string; mtime: number; size: number }
+  turns: IndexTurn[]
+}
+
+export type IndexState = {
+  cached: boolean
+  stale: boolean
+  index: IndexData | null
+  outline: { turns: Omit<IndexTurn, "title" | "summary" | "tags">[] }
+}
 
 async function handle(res: Response) {
   const j = await res.json()
@@ -118,6 +149,10 @@ export const api = {
       session: string
       issues: { severity: string; message: string }[]
     }>,
+  indexState: (ref: string) =>
+    fetch(`/api/index?ref=${encodeURIComponent(ref)}`).then(handle) as Promise<IndexState>,
+  indexGenerate: (ref: string, focus?: string) =>
+    post<IndexData>("/api/index/generate", { ref, focus: focus || undefined }),
 }
 
 export function shortId(id: string) {

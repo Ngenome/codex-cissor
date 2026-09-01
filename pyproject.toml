@@ -10,10 +10,13 @@ readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Kevin Ng'eno" }]
 keywords = ["codex", "cli", "context", "tokens", "sessions"]
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
     "tiktoken>=0.8",
     "requests>=2.31",
+    "ai[openai]>=0.5.0",
+    "fastapi>=0.141.1",
+    "uvicorn>=0.52.4",
 ]
 classifiers = [
     "License :: OSI Approved :: MIT License",
@@ -35,3 +38,8 @@ include = ["codex_cissor*"]
 
 [tool.setuptools.package-data]
 codex_cissor = ["skill/*.md", "webui_dist/*", "webui_dist/assets/*"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]

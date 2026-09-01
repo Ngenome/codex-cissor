@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
-import { GitBranch, Plus, RefreshCw, Scissors } from "lucide-react"
+import { Bot, GitBranch, Plus, RefreshCw, Scissors } from "lucide-react"
 import { api, fmtSize, fmtTime, shortId, type State } from "@/lib/api"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -21,6 +21,7 @@ import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
+import AgentPanel from "@/components/AgentPanel"
 import DocView from "@/components/DocView"
 
 export default function App() {
@@ -28,6 +29,7 @@ export default function App() {
   const [scope, setScope] = useState<string>("auto")
   const [selection, setSelection] = useState<Set<number>>(new Set())
   const [forkDialogOpen, setForkDialogOpen] = useState(false)
+  const [agentOpen, setAgentOpen] = useState(false)
 
   const stateQuery = useQuery({ queryKey: ["state"], queryFn: api.state })
   const docQuery = useQuery({
@@ -49,6 +51,14 @@ export default function App() {
           <div className="font-semibold">cissor</div>
           <span className="text-muted-foreground text-xs">codex context editor</span>
           <span className="grow" />
+          <Button
+            variant={agentOpen ? "secondary" : "ghost"}
+            size="icon"
+            title="cissor agent"
+            onClick={() => setAgentOpen((v) => !v)}
+          >
+            <Bot data-icon="inline-start" />
+          </Button>
           <Button
             variant="ghost"
             size="icon"
@@ -111,6 +121,12 @@ export default function App() {
           }}
         />
       )}
+      <AgentPanel
+        open={agentOpen}
+        onOpenChange={setAgentOpen}
+        docRef={ref}
+        docTitle={docQuery.data?.title}
+      />
     </div>
   )
 }
@@ -163,15 +179,14 @@ function StateTabs({
                   )}
                 >
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs">{shortId(s.id)}</span>
+                    <span className="truncate text-sm font-medium">
+                      {s.title || s.name || shortId(s.id)}
+                    </span>
                     {isFork && (
                       <Badge variant="outline" className="px-1 py-0">
                         <GitBranch data-icon="inline-start" />
                         fork
                       </Badge>
-                    )}
-                    {s.name && (
-                      <span className="text-muted-foreground truncate text-xs">{s.name}</span>
                     )}
                     <span className="grow" />
                     <span className="text-muted-foreground text-xs">
@@ -179,7 +194,8 @@ function StateTabs({
                     </span>
                   </div>
                   <div className="text-muted-foreground truncate text-xs">
-                    {fmtTime(s.timestamp)} · {s.preview}
+                    <span className="font-mono">{shortId(s.id)}</span> · {fmtTime(s.timestamp)}
+                    {s.preview ? ` · ${s.preview}` : ""}
                   </div>
                 </button>
               )

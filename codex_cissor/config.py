@@ -12,6 +12,12 @@ DEFAULT_CONFIG: dict = {
     "chunk_tokens": 48000,
     "ask_max_input_tokens": 120000,
     "context_window_tokens": 0,
+    # conversation-index generation (the web UI's cached per-turn index)
+    "index_model": "z-ai/glm-5.3-flash",
+    "index_api_base": "https://openrouter.ai/api/v1",
+    "index_api_key_env": "OPENROUTER_API_KEY",
+    "index_max_input_tokens": 700000,
+    "index_item_char_cap": 4000,
 }
 
 

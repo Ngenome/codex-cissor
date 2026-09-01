@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import threading
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
-from urllib.parse import parse_qs, urlparse
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .activity import read_events
 from .config import load_config, load_manifest
@@ -13,6 +14,7 @@ from .edits import (
     apply_and_save,
     op_drop,
     op_extract,
+    op_heal,
     op_inject,
     op_replace,
     op_trim_inputs,
@@ -22,6 +24,7 @@ from .edits import (
 from .rollout import load_rollout
 from .selection import resolve_selection
 from .sessions import (
+    _codex_titles,
     fork_info_for,
     fork_session,
     publish_fork,
@@ -165,6 +168,8 @@ def api_doc(ref: str, scope: str = "auto") -> dict:
             "ops": entry.get("ops", []),
             "changed_items": changed,
         }
+    title = (out["fork"].get("name") if out["fork"] else "") or _codex_titles().get(doc.session_id, "")
+    out["title"] = title
     return out
 
 
@@ -208,6 +213,9 @@ def api_fork(body: dict) -> dict:
         name=body.get("name") or None,
         suffix=body.get("suffix") or None,
         channel=body.get("channel") or None,
+        flatten=bool(body.get("flatten")),
+        from_compaction=body.get("from_compaction"),
+        archive=body.get("archive"),
     )
 
 
@@ -227,6 +235,13 @@ def api_edit(body: dict) -> dict:
         report = op_inject(doc, text, role=params.get("role", "user"), label=params.get("label", "injected_context"), scope=scope)
     elif op == "uncompact":
         report = op_uncompact(doc, which=params.get("which", "last"), scope=scope)
+    elif op == "heal":
+        report = op_heal(
+            doc,
+            before_compact=int(params.get("compact") or 0),
+            count=int(params.get("count") or 10),
+            force=bool(params.get("force")),
+        )
     else:
         items = doc.build_items(cfg["encoding"], scope=scope)
         sel = _selection(doc, items, sel_body)
@@ -289,6 +304,18 @@ def api_validate(ref: str) -> dict:
     return {"session": doc.session_id, "issues": issues}
 
 
+def api_index_state(ref: str) -> dict:
+    from .context_index import index_state
+
+    return index_state(ref)
+
+
+def api_index_generate(body: dict) -> dict:
+    from .context_index import build_index
+
+    return build_index(body.get("ref", ""), focus=body.get("focus") or "")
+
+
 def api_log(limit: int = 60) -> dict:
     return {"events": read_events(limit=limit)}
 
@@ -303,6 +330,8 @@ def route(method: str, path: str, query: dict, body: dict):
             return api_content(query.get("ref", [""])[0], query.get("items", [""])[0], int(query.get("max_chars", ["20000"])[0]))
         if path == "/api/validate":
             return api_validate(query.get("ref", [""])[0])
+        if path == "/api/index":
+            return api_index_state(query.get("ref", [""])[0])
         if path == "/api/log":
             return api_log(int(query.get("limit", ["60"])[0]))
     elif method == "POST":
@@ -312,88 +341,149 @@ def route(method: str, path: str, query: dict, body: dict):
             return api_edit(body)
         if path == "/api/publish":
             return api_publish(body)
+        if path == "/api/index/generate":
+            return api_index_generate(body)
     raise SystemExit(f"no route: {method} {path}")
 
 
-def make_handler():
+# ---------------------------------------------------------------------------
+# FastAPI app (serves the same route() layer plus the streaming agent chat)
+#
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt, *args):
-            pass
+def _err_response(status: int, msg: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content=_err(msg), headers={"Cache-Control": "no-store"})
 
-        def _send(self, code: int, payload, content_type: str = "application/json"):
-            data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
 
-        def do_GET(self):
-            parsed = urlparse(self.path)
-            if parsed.path == "/" or parsed.path == "/index.html":
-                try:
-                    html = (resources.files("codex_cissor") / "webui_dist" / "index.html").read_bytes()
-                    self._send(200, html, "text/html")
-                except Exception:
-                    self._send(500, _err("web UI assets missing — run: cd web && npm run build"))
-                return
-            if parsed.path.startswith("/assets/"):
-                name = parsed.path.rsplit("/", 1)[-1]
-                base = resources.files("codex_cissor") / "webui_dist" / "assets" / name
-                ctype = "application/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "application/octet-stream"
-                try:
-                    self._send(200, base.read_bytes(), ctype)
-                except Exception:
-                    self._send(404, _err("asset not found"))
-                return
-            if parsed.path == "/favicon.ico":
-                self._send(204, b"", "text/plain")
-                return
-            if parsed.path.startswith("/api/"):
-                try:
-                    result = route("GET", parsed.path, parse_qs(parsed.query), {})
-                    self._send(200, result)
-                except SystemExit as e:
-                    self._send(400, _err(str(e.code) if isinstance(e.code, str) else "bad request"))
-                except Exception as e:
-                    self._send(500, _err(f"{type(e).__name__}: {e}"))
-                return
-            self._send(404, _err("not found"))
+def make_app() -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-        def do_POST(self):
-            parsed = urlparse(self.path)
-            if not parsed.path.startswith("/api/"):
-                self._send(404, _err("not found"))
-                return
+    @app.middleware("http")
+    async def csrf_guard(request: Request, call_next):
+        # Localhost hardening: DNS-rebinding protection (Host must be
+        # loopback) and cross-site request forgery protection (Origin on
+        # state-changing requests must be our own origin).
+        loopback = {"127.0.0.1", "localhost", "::1"}
+        url_host = request.url.hostname or ""
+        port = request.url.port or (443 if request.url.scheme == "https" else 80)
+        if url_host not in loopback:
+            return _err_response(403, f"host not allowed: {url_host}")
+        origin = request.headers.get("origin")
+        if origin and request.method != "GET":
+            if origin.rstrip("/") not in {
+                f"http://127.0.0.1:{port}",
+                f"http://localhost:{port}",
+            }:
+                return _err_response(403, f"origin not allowed: {origin}")
+        try:
+            return await call_next(request)
+        except SystemExit as e:
+            return _err_response(400, e.code if isinstance(e.code, str) else "bad request")
+        except Exception as e:
+            return _err_response(500, f"{type(e).__name__}: {e}")
+
+    async def _body(request: Request) -> dict:
+        try:
+            return await request.json()
+        except Exception:
+            return {}
+
+    @app.get("/api/state")
+    def _state():
+        return JSONResponse(api_state(), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/doc")
+    def _doc(ref: str = "", scope: str = "auto"):
+        return JSONResponse(api_doc(ref, scope), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/content")
+    def _content(ref: str = "", items: str = "", max_chars: int = 20000):
+        return JSONResponse(api_content(ref, items, max_chars), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/validate")
+    def _validate(ref: str = ""):
+        return JSONResponse(api_validate(ref), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/index")
+    def _index_state(ref: str = ""):
+        return JSONResponse(api_index_state(ref), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/index/generate")
+    async def _index_generate(request: Request):
+        import asyncio
+
+        body = await _body(request)
+        # model call can take a while; keep the event loop free
+        return JSONResponse(
+            await asyncio.to_thread(api_index_generate, body),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/log")
+    def _log(limit: int = 60):
+        return JSONResponse(api_log(limit), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/fork")
+    async def _fork(request: Request):
+        return api_fork(await _body(request))
+
+    @app.post("/api/edit")
+    async def _edit(request: Request):
+        return api_edit(await _body(request))
+
+    @app.post("/api/publish")
+    async def _publish(request: Request):
+        return api_publish(await _body(request))
+
+    @app.post("/api/chat")
+    async def _chat(request: Request):
+        from ai.ui.ai_sdk import UI_MESSAGE_STREAM_HEADERS
+
+        from . import agent as agent_mod
+
+        body = await _body(request)
+        try:
+            cfg = load_config()
+            agent_mod._check_api_key(cfg)
+        except RuntimeError as e:
+            return _err_response(400, str(e))
+        headers = dict(UI_MESSAGE_STREAM_HEADERS)
+        headers["Cache-Control"] = "no-store"
+        headers["X-Accel-Buffering"] = "no"
+
+        async def gen():
             try:
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(length) if length else b"{}"
-                body = json.loads(raw.decode("utf-8")) if raw else {}
-            except Exception:
-                self._send(400, _err("invalid JSON body"))
-                return
-            try:
-                result = route("POST", parsed.path, {}, body)
-                self._send(200, result)
-            except SystemExit as e:
-                self._send(400, _err(str(e.code) if isinstance(e.code, str) else "bad request"))
+                async for sse in agent_mod.chat_stream(body):
+                    yield sse
             except Exception as e:
-                self._send(500, _err(f"{type(e).__name__}: {e}"))
+                yield f"data: {json.dumps({'type': 'error', 'errorText': f'{type(e).__name__}: {e}'})}\n\n"
 
-    return Handler
+        return StreamingResponse(gen(), media_type="text/event-stream", headers=headers)
+
+    @app.get("/")
+    def _index():
+        try:
+            html = (resources.files("codex_cissor") / "webui_dist" / "index.html").read_bytes()
+            return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
+        except Exception:
+            return _err_response(500, "web UI assets missing — run: cd web && npm run build")
+
+    @app.get("/assets/{name}")
+    def _asset(name: str):
+        base = resources.files("codex_cissor") / "webui_dist" / "assets" / name
+        ctype = "application/javascript" if name.endswith(".js") else "text/css" if name.endswith(".css") else "application/octet-stream"
+        try:
+            return Response(base.read_bytes(), media_type=ctype, headers={"Cache-Control": "no-store"})
+        except Exception:
+            return _err_response(404, "asset not found")
+
+    return app
 
 
 def serve(host: str = "127.0.0.1", port: int = 8766, open_browser: bool = True) -> None:
-    server = ThreadingHTTPServer((host, port), make_handler())
-    url = f"http://{host}:{port}/"
+    import uvicorn
+
+    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}/"
     print(f"cissor ui: {url}  (Ctrl+C to stop)")
     if open_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nstopped")
-    finally:
-        server.server_close()
+    uvicorn.run(make_app(), host=host, port=port, log_level="warning")

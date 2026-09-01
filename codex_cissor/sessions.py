@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from .config import load_manifest, state_dir
@@ -57,11 +59,43 @@ def _first_user_preview(path: Path, max_lines: int = 400) -> str:
                         if isinstance(c, dict) and isinstance(c.get("text"), str)
                     ]
                     text = "\n".join(texts).strip()
-                    if text and not text.startswith(("<environment_context>", "<user_instructions>")):
+                    # skip synthetic context blocks (<environment_context>,
+                    # <user_instructions>, <recommended_plugins>, ...)
+                    if text and not re.match(r"<[a-zA-Z_]+>", text):
                         return " ".join(text.split())[:100]
     except OSError:
         pass
     return ""
+
+
+@lru_cache(maxsize=1)
+def _codex_titles() -> dict[str, str]:
+    """Codex's own thread titles from its local catalog DBs (read-only).
+
+    The resume picker shows these titles; they are keyed by thread id, which
+    equals the rollout session id. Any failure (DB missing, locked, schema
+    change) returns an empty map — titles are cosmetic, never required.
+    """
+    out: dict[str, str] = {}
+    sources = (
+        ("codex-dev.db", "local_thread_catalog", "thread_id", "display_title"),
+        ("state_5.sqlite", "threads", "id", "title"),
+    )
+    for db_name, table, id_col, title_col in sources:
+        try:
+            path = codex_home() / "sqlite" / db_name
+            if not path.exists():
+                continue
+            con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=0.5)
+            try:
+                for k, v in con.execute(f"select {id_col}, {title_col} from {table}"):
+                    if k and v and str(v).strip():
+                        out.setdefault(str(k), str(v).strip())
+            finally:
+                con.close()
+        except Exception:
+            continue
+    return out
 
 
 def session_summaries(limit: int | None = None) -> list[dict]:
@@ -82,9 +116,12 @@ def session_summaries(limit: int | None = None) -> list[dict]:
             meta = (json.loads(first).get("payload") or {})
         except Exception:
             pass
+        preview = _first_user_preview(p)
+        sid_final = meta.get("id") or sid
+        fork_name = names.get(sid_final, "")
         out.append(
             {
-                "id": meta.get("id") or sid,
+                "id": sid_final,
                 "path": str(p),
                 "timestamp": meta.get("timestamp") or ts,
                 "cwd": meta.get("cwd", ""),
@@ -92,8 +129,9 @@ def session_summaries(limit: int | None = None) -> list[dict]:
                 "cli_version": meta.get("cli_version", ""),
                 "size_bytes": p.stat().st_size,
                 "mtime": p.stat().st_mtime,
-                "name": names.get(meta.get("id") or sid, ""),
-                "preview": _first_user_preview(p),
+                "name": fork_name,
+                "title": fork_name or _codex_titles().get(sid_final, ""),
+                "preview": preview,
             }
         )
     return out
@@ -139,8 +177,25 @@ def forks_dir() -> Path:
     return codex_home() / "cxcm" / "forks"
 
 
-def fork_session(src: Path, name: str | None = None, suffix: str | None = None, channel: str | None = None, allow_duplicate: bool = False) -> dict:
-    doc = load_rollout(src)
+def fork_session(
+    src: Path,
+    name: str | None = None,
+    suffix: str | None = None,
+    channel: str | None = None,
+    allow_duplicate: bool = False,
+    flatten: bool = False,
+    from_compaction: int | str | None = None,
+    archive: str | None = None,
+) -> dict:
+    flatten_notes: list[str] = []
+    if flatten:
+        from .pagination import flatten_doc
+
+        doc, flatten_notes = flatten_doc(
+            str(src), from_compaction=from_compaction, archive=Path(archive) if archive else None
+        )
+    else:
+        doc = load_rollout(src)
     source_id = doc.session_id
     manifest = load_manifest()
     forks = manifest.setdefault("forks", {})
@@ -182,9 +237,23 @@ def fork_session(src: Path, name: str | None = None, suffix: str | None = None, 
         base = derive_base_name(src) or slugify(_first_user_preview(src)) or source_id[:8]
         display = f"{base}-fork"
 
-    from .rollout import new_session_meta
+    from .rollout import Record, new_session_meta
 
-    doc.records[0] = type(doc.records[0])(idx=0, raw=new_session_meta(doc.meta, new_id, ts_iso))
+    if flatten:
+        # flatten_doc already rebuilt records[0] with a fresh id, no
+        # history_base, and a flattened_from marker — adopt it as-is.
+        raw_meta = doc.records[0].raw
+        new_id = raw_meta["payload"]["id"]
+        raw_meta["payload"]["timestamp"] = ts_iso
+        raw_meta["timestamp"] = ts_iso
+    else:
+        # Rebuild the meta record but keep the source file's record envelope
+        # (ordinal etc.) so dialect-sensitive Codex builds still resume the fork.
+        raw_meta = new_session_meta(doc.meta, new_id, ts_iso)
+        for k, v in doc.records[0].raw.items():
+            if k not in ("timestamp", "type", "payload"):
+                raw_meta.setdefault(k, v)
+        doc.records[0] = Record(idx=0, raw=raw_meta)
     for i, r in enumerate(doc.records):
         r.idx = i
 
@@ -205,6 +274,8 @@ def fork_session(src: Path, name: str | None = None, suffix: str | None = None, 
         "chain": chain,
         "status": "draft",
     }
+    if flatten:
+        entry["flatten"] = {"from_compaction": from_compaction, "notes": flatten_notes}
     forks[new_id] = entry
     from .config import save_manifest
 
@@ -213,6 +284,8 @@ def fork_session(src: Path, name: str | None = None, suffix: str | None = None, 
 
     log_event("fork", session=source_id, fork_id=new_id, name=display, path=str(dest), channel=channel, chain=chain, project=(doc.meta or {}).get("cwd"))
     result = {"id": new_id, "name": display, "path": str(dest), "source_id": source_id, "channel": channel, "chain": chain, "status": "draft"}
+    if flatten:
+        result["flatten_notes"] = flatten_notes
     if warning:
         result["warning"] = warning
     return result

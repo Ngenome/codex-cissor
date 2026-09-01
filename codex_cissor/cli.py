@@ -14,6 +14,7 @@ from .edits import (
     apply_and_save,
     op_drop,
     op_extract,
+    op_heal,
     op_inject,
     op_replace,
     op_transplant,
@@ -259,6 +260,65 @@ def cmd_show(args) -> int:
 def cmd_history(args) -> int:
     path = resolve_session(args.session)
     doc = load_rollout(path)
+
+    pages = []
+    notes: list[str] = []
+    if not getattr(args, "no_chain", False):
+        try:
+            from .pagination import resolve_chain
+
+            chain = resolve_chain(str(path))
+            if len(chain.pages) > 1:
+                pages = chain.pages
+                notes = chain.notes
+        except SystemExit:
+            pass
+
+    if pages:
+        chain_points = []
+        for page in pages:
+            for pt in page.doc.compaction_points(cfg["encoding"]):
+                pt = dict(pt)
+                pt["page"] = page.path.name
+                chain_points.append(pt)
+        if args.json:
+            print(json.dumps({"pages": [p.path.name for p in pages], "compaction_points": chain_points, "notes": notes}, indent=2, ensure_ascii=False))
+            return 0
+        print(
+            f"session {doc.session_id}: paginated thread — {len(pages)} page(s), "
+            "compaction points across the whole chain:\n"
+        )
+        total = 0
+        n = 0
+        for page in pages:
+            pts = page.doc.compaction_points(cfg["encoding"])
+            print(f"  page: {page.path.name}")
+            print(
+                f"    ordinals {page.min_ordinal}–{page.max_ordinal} · base {page.base_thread} ≤ {page.base_cutoff}"
+                if page.base_thread
+                else f"    ordinals {page.min_ordinal}–{page.max_ordinal} (chain root on disk)"
+            )
+            if not pts:
+                print("      no compaction points on this page")
+            for pt in pts:
+                n += 1
+                total += 1
+                msg = (pt["message"] or "(empty message; replacement_history carries the summary)").replace("\n", " ")[:90]
+                print(f"      #{n}  page-line {pt['line']}  {pt['timestamp'][:19]}")
+                print(f"          summary: {msg}")
+                print(
+                    f"          replacement items: {pt['replacement_items']}   hidden before it: "
+                    f"{pt['hidden_items']} items / ~{pt['hidden_tokens']:,} tokens"
+                )
+            print()
+        for note in notes:
+            print(f"  note: {note}")
+        print(
+            f"{total} compaction point(s) across the chain. Diet it: "
+            f"cissor fork <ref> --flatten --from-compaction last"
+        )
+        return 0
+
     points = doc.compaction_points(cfg["encoding"])
     if args.json:
         print(json.dumps(points, indent=2, ensure_ascii=False))
@@ -404,7 +464,15 @@ def cmd_extract(args) -> int:
 
 def cmd_fork(args) -> int:
     path = resolve_session(args.session)
-    result = fork_session(path, name=args.name, suffix=args.suffix, channel=args.channel)
+    result = fork_session(
+        path,
+        name=args.name,
+        suffix=args.suffix,
+        channel=args.channel,
+        flatten=args.flatten,
+        from_compaction=args.from_compaction,
+        archive=args.archive,
+    )
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -414,6 +482,10 @@ def cmd_fork(args) -> int:
         print(f"  channel:        {result['channel']}")
         print(f"  path:           {result['path']}")
         print(f"  status:         {result['status']} (publish when done: cissor publish {result['id'][:8]})")
+        if args.flatten:
+            print("  flatten:        merged the paginated chain into this single-page fork")
+            for note in result.get("flatten_notes", []):
+                print(f"    - {note}")
         if result.get("warning"):
             print(f"  note: {result['warning']}")
         print(f"edit it with: cissor edit {result['id'][:8]} ...")
@@ -629,6 +701,14 @@ def cmd_edit_inject(args) -> int:
     apply_and_save(doc, report, session_ref=str(doc.path))
     print(report.summary())
     print(f"source: {source}")
+    return 0
+
+
+def cmd_edit_heal(args) -> int:
+    doc = _load_editable(args)
+    report = op_heal(doc, before_compact=args.before_compact, count=args.count, force=args.force)
+    apply_and_save(doc, report, session_ref=str(doc.path))
+    print(report.summary())
     return 0
 
 
@@ -917,9 +997,10 @@ see also: cissor <command> --help; fork discipline and rules: cissor skill file 
     p.add_argument("--no-outputs", action="store_true", help="skip tool output items")
     p.set_defaults(func=cmd_show)
 
-    p = sub.add_parser("history", help="list compaction points and what they hide")
+    p = sub.add_parser("history", help="list compaction points and what they hide (chain-aware for paginated threads)")
     add_session_arg(p)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--no-chain", action="store_true", help="only look at the given page, not the paginated chain")
     p.set_defaults(func=cmd_history)
 
     p = sub.add_parser("summarize", help="summarize a selection with an LLM (read-only)")
@@ -992,6 +1073,18 @@ see also: cissor <command> --help; fork discipline and rules: cissor skill file 
     p.add_argument("--name", default=None)
     p.add_argument("--suffix", default=None)
     p.add_argument("--channel", default=None, help="stable grouping id (defaults: parent fork's channel, else source session id)")
+    p.add_argument("--flatten", action="store_true", help="merge the thread's whole paginated chain into this single-page fork")
+    p.add_argument(
+        "--from-compaction",
+        dest="from_compaction",
+        default=None,
+        help="with --flatten: keep only from the Nth chain compaction ('last' allowed); drops everything before it",
+    )
+    p.add_argument(
+        "--archive",
+        default=None,
+        help="with --flatten --from-compaction: write the dropped records to this markdown file instead of losing them",
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_fork)
 
@@ -1034,6 +1127,12 @@ see also: cissor <command> --help; fork discipline and rules: cissor skill file 
     p = esub.add_parser("uncompact", help="remove a compacted record to restore pre-compaction history")
     p.add_argument("--which", choices=["last", "first", "all"], default="last")
     p.set_defaults(func=cmd_edit_uncompact)
+
+    p = esub.add_parser("heal", help="trim the last N items just before a compaction boundary (pair-complete; shrinks resume ingestion)")
+    p.add_argument("--compact", dest="before_compact", type=int, default=0, help="1-based compaction point (default: last)")
+    p.add_argument("--count", type=int, default=10, help="how many trailing items to remove (default 10)")
+    p.add_argument("--force", action="store_true", help="override the replay safety check")
+    p.set_defaults(func=cmd_edit_heal)
 
     p = esub.add_parser("transplant", help="copy a span from another session into this fork (pairs kept intact, appended at end)")
     p.add_argument("--from", dest="source", required=True, help="source session (any session ref; read-only)")

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .rollout import Item, Record, Rollout, atomic_write
+from .rollout import Item, Record, Rollout, atomic_write, stamped_record
 from .sessions import log_op
 from .validate import validate
 
@@ -179,9 +179,9 @@ def _insert_summary(doc: Rollout, insert_pos: int | None, insert_ts: str | None,
         raise SystemExit("nothing left to anchor the replacement message to")
     new_record = {"timestamp": insert_ts, "type": "response_item", "payload": payload}
     pos = min(insert_pos, len(doc.records))
-    from .rollout import Record
+    from .rollout import stamped_record
 
-    doc.records = doc.records[:pos] + [Record(idx=0, raw=new_record)] + doc.records[pos:]
+    doc.records = doc.records[:pos] + [stamped_record(doc, new_record)] + doc.records[pos:]
     for i, r in enumerate(doc.records):
         r.idx = i
     report.note(f"{label} inserted at line {pos + 1} as a user message")
@@ -211,6 +211,61 @@ def op_drop(doc: Rollout, selected: list[Item], force: bool = False, scope: str 
     report.items_affected = sorted(nos)
     report.tokens_after = report.tokens_before - sum(it.tokens for it in selected)
     _remove_items(doc, selected, report)
+    return report
+
+
+def op_heal(doc: Rollout, before_compact: int = 0, count: int = 10, force: bool = False) -> EditReport:
+    """Trim the last `count` items immediately before a compaction boundary.
+
+    Records before a compaction are hidden from replay, but a resumed session
+    still re-ingests the whole file once — so a fat pre-compaction tail (huge
+    tool outputs right before the boundary) slows every resume. This removes
+    the tail surgically: pair-complete (a call drags its output and vice
+    versa), reasoning-safe, and never crosses into the previous compaction
+    segment.
+    """
+    compacted = doc.compacted_records
+    if not compacted:
+        raise SystemExit("session has no compaction points — nothing to heal")
+    n = before_compact if before_compact else len(compacted)
+    if not (1 <= n <= len(compacted)):
+        raise SystemExit(f"compaction #{n} out of range (1-{len(compacted)})")
+    boundary = compacted[n - 1].idx
+    start = compacted[n - 2].idx + 1 if n >= 2 else 0
+
+    items = doc.build_items(scope="full")
+    seg = [
+        it
+        for it in items
+        if it.compact_idx is None and it.record_idx is not None and start <= it.record_idx < boundary
+    ]
+    if not seg:
+        raise SystemExit("no items found before that compaction point")
+    if count < 1:
+        raise SystemExit("--count must be >= 1")
+    count = min(count, len(seg))
+    tail = seg[-count:]
+
+    report = EditReport(op="heal", path=doc.path)
+    _snapshot_errors(doc, report)
+    report.tokens_before = sum(it.tokens for it in items)
+    nos = _expand_pairs(items, {it.item_no for it in tail}, report)
+    nos = _with_reasoning(items, nos, report)
+    seg_nos = {it.item_no for it in seg}
+    outside = nos - seg_nos
+    if outside:
+        report.note(f"clamped {len(outside)} item(s) that would cross the segment boundary")
+        nos &= seg_nos
+    remaining = [it for it in items if it.item_no not in nos]
+    pre_calls, pre_outs = _pre_orphans(items)
+    errs = _check_replayable(remaining, ignore_calls=pre_calls, ignore_outputs=pre_outs)
+    if errs and not force:
+        raise SystemExit("safety check failed:\n  " + "\n  ".join(errs) + "\n(pass --force to override)")
+    selected = sorted([it for it in items if it.item_no in nos], key=lambda x: x.item_no)
+    report.items_affected = sorted(nos)
+    report.tokens_after = report.tokens_before - sum(it.tokens for it in selected)
+    _remove_items(doc, selected, report)
+    report.note(f"healed: removed last {count} item(s) before compaction #{n} (record line {boundary + 1})")
     return report
 
 
@@ -517,7 +572,7 @@ def op_transplant(doc: Rollout, src_items: list[Item], source_label: str = "", s
         payload = copy.deepcopy(it.payload)
         if it.call_id in id_map:
             payload["call_id"] = id_map[it.call_id]
-        doc.records.append(Record(idx=len(doc.records), raw={"timestamp": ts, "type": "response_item", "payload": payload}))
+        doc.records.append(stamped_record(doc, {"timestamp": ts, "type": "response_item", "payload": payload}))
     report.items_affected = list(range(1, len(kept) + 1))
     report.tokens_after = sum(it.tokens for it in doc.build_items(scope=scope))
     report.note(f"appended {len(kept)} item(s) from {source_label or 'source session'} to the end of {doc.path.name}")
@@ -536,7 +591,7 @@ def op_inject(doc: Rollout, text: str, role: str = "user", label: str = "injecte
         "content": [{"type": ctype, "text": f"<{label}>\n{text}\n</{label}>"}],
     }
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    doc.records.append(Record(idx=len(doc.records), raw={"timestamp": ts, "type": "response_item", "payload": payload}))
+    doc.records.append(stamped_record(doc, {"timestamp": ts, "type": "response_item", "payload": payload}))
     report.items_affected = [len(doc.records)]
     report.tokens_after = sum(it.tokens for it in doc.build_items(scope=scope))
     report.note(f"injected a {role} message (~{report.tokens_after - report.tokens_before} tokens) at the end as <{label}>")
